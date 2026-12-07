@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>猫のAIペット — M1 動作確認</title>
+<style>
+  :root { --bg:#fbf8f3; --card:#fff; --text:#333; --sub:#777; --accent:#e07a3f; --ok:#2e8b57; --ng:#c0392b; --warn:#b7791f; --line:#e6e0d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+         background:var(--bg); color:var(--text); line-height:1.6;
+         padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
+  main { max-width: 820px; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: 4px 0 12px; }
+  h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+  table { border-collapse: collapse; width:100%; font-size:0.9rem; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align: top; word-break: break-all; }
+  th { width: 40%; color: var(--sub); font-weight: normal; }
+  .ok { color: var(--ok); font-weight: bold; }
+  .ng { color: var(--ng); font-weight: bold; }
+  .warn { color: var(--warn); }
+  .sub { color: var(--sub); font-size: 0.85rem; }
+  .row { display:flex; flex-wrap: wrap; gap:8px; align-items:center; margin: 6px 0; }
+  /* iPhoneで入力時に画面が拡大されないよう、入力系は16px以上にする */
+  select, input, textarea, button { font-size: 16px; font-family: inherit; }
+  select, input[type=text], textarea { padding:6px 8px; border:1px solid #ccc; border-radius:8px; background:#fff; max-width:100%; }
+  select#model { flex: 1 1 260px; min-width: 0; }
+  textarea { width:100%; min-height: 64px; resize: vertical; }
+  button { padding:7px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  progress { width:100%; height: 14px; }
+  #progressText { font-size: 0.8rem; color: var(--sub); white-space: pre-wrap; word-break: break-all; }
+  .msg { padding:8px 10px; border-radius:10px; margin:6px 0; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background:#eef4ff; margin-left: 15%; }
+  .msg.assistant { background:#fff3e8; margin-right: 15%; }
+  .msg.system { background:#f2f2f2; color: var(--sub); font-size: 0.85rem; }
+  #notice:empty { display:none; }
+  #notice { border-color: var(--warn); background:#fffaf0; }
+  #copyArea { width:100%; min-height: 90px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🐱 猫のAIペット — M1 動作確認</h1>
+  <p class="sub">この端末でWebLLM(ブラウザ内AI)が動くか、どの大きさのモデルが使えるかを測るページです。会話やデータは外部に送りません(通信はWebLLM本体とモデルのダウンロードだけ)。</p>
+
+  <!-- 前回の異常終了などのお知らせ -->
+  <section id="notice"></section>
+
+  <!-- 1. 端末の対応状況 -->
+  <section>
+    <h2>1. この端末の対応状況</h2>
+    <table><tbody id="envTable"></tbody></table>
+  </section>
+
+  <!-- 2. モデルの選択と読み込み -->
+  <section>
+    <h2>2. モデルの選択と読み込み</h2>
+    <div class="row">
+      <label for="deviceLabel">記録用の端末名</label>
+      <select id="deviceLabel">
+        <option value="私用PC">私用PC</option>
+        <option value="会社PC">会社PC</option>
+        <option value="iPhone">iPhone</option>
+        <option value="その他">その他</option>
+      </select>
+    </div>
+    <div class="row">
+      <select id="model" aria-label="モデル"></select>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="showAll"> 候補以外も含めて全モデルを表示</label>
+    </div>
+    <div class="row">
+      <label for="cacheBackend">保存先</label>
+      <select id="cacheBackend">
+        <option value="cache">Cache API(標準)</option>
+        <option value="indexeddb">IndexedDB(Cache APIで失敗するとき)</option>
+      </select>
+    </div>
+    <p id="modelInfo" class="sub"></p>
+    <div class="row">
+      <button id="loadBtn" disabled>読み込む</button>
+      <button id="unloadBtn" class="secondary" disabled>解放する</button>
+      <button id="deleteCacheBtn" class="secondary" disabled>このモデルのキャッシュを削除</button>
+    </div>
+    <progress id="progress" max="1" value="0" class="hidden"></progress>
+    <div id="progressText"></div>
+    <p id="loadResult"></p>
+  </section>
+
+  <!-- 3. 会話(1往復の確認) -->
+  <section>
+    <h2>3. 会話のテスト</h2>
+    <p class="sub">速度を比べやすいよう、最初は下の定型文のまま送ってください。</p>
+    <textarea id="input" maxlength="500">こんにちは!猫のあなたの自己紹介を短くしてにゃ。</textarea>
+    <div class="row">
+      <button id="sendBtn" disabled>送信</button>
+      <button id="stopBtn" class="secondary" disabled>停止</button>
+      <button id="resetBtn" class="secondary">会話をリセット</button>
+    </div>
+    <div id="chat"></div>
+    <table><tbody id="statsTable"></tbody></table>
+  </section>
+
+  <!-- 4. 記録 -->
+  <section>
+    <h2>4. 記録(進捗メモに貼る用)</h2>
+    <p class="sub">会話を1往復すると自動で記録されます。日本語の自然さは自分で選んでから「記録をコピー」を押してください。記録はこの端末のブラウザ内だけに保存されます。</p>
+    <div class="row">
+      <label for="quality">直近の記録の日本語の自然さ</label>
+      <select id="quality">
+        <option value="">未評価</option>
+        <option value="◎">◎ 自然</option>
+        <option value="○">○ だいたい自然</option>
+        <option value="△">△ ところどころ変</option>
+        <option value="×">× 使えない</option>
+      </select>
+    </div>
+    <div class="row">
+      <button id="copyBtn" class="secondary">記録をコピー</button>
+      <button id="clearResultsBtn" class="secondary">記録を全部消す</button>
+    </div>
+    <p id="copyMsg" class="sub"></p>
+    <textarea id="copyArea" readonly></textarea>
+  </section>
+
+  <p class="sub" id="versionText"></p>
+</main>
+
+<script type="module">
+// ============================================================
+// M1 動作確認版:WebLLMの読み込み → モデル選択 → 読み込み → 1往復の会話
+// 外部ライブラリはWebLLMだけ。バージョンは固定する。
+// ============================================================
+
+// WebLLMの固定バージョン(2026-12-07時点のnpm最新安定版)
+const WEBLLM_VERSION = "0.2.89";
+const WEBLLM_URL = `https://esm.run/@mlc-ai/web-llm@${WEBLLM_VERSION}`;
+
+// localStorageのキー(本番データ catpet.v1 とは別にして、M1の記録が本番に混ざらないようにする)
+const KEY_RESULTS = "catpet.m1.results";
+const KEY_LOADING = "catpet.m1.loading";   // 読み込み中フラグ(異常終了の検知用)
+const KEY_PREFS = "catpet.m1.prefs";
+
+// 候補にするモデルの系統(日本語が比較的得意で、小〜中規模のもの)。
+// モデルIDそのものは書かず、WebLLMの一覧(prebuiltAppConfig)から系統名で絞り込む。
+const CANDIDATE_PATTERNS = [
+  /^Qwen2\.5-(0\.5|1\.5|3)B-Instruct-/,
+  /^Qwen3-(0\.6|1\.7|4)B-/,
+  /^Qwen3\.5-(0\.8|2|4)B-/,
+  /^gemma-2-2b-jpn-it-/,
+  /^gemma3-1b-it-/,
+  /^gemma-4-E2B-it-/,
+];
+// 初期選択の優先順(端末の種類ごと)
+const DEFAULT_PREFS = {
+  mobile: ["Qwen2.5-0.5B-Instruct", "Qwen3.5-0.8B", "Qwen3-0.6B"],
+  pc: ["Qwen2.5-1.5B-Instruct", "Qwen3.5-2B", "Qwen3-1.7B"],
+};
+
+const SYSTEM_PROMPT =
+  "あなたは飼い主と暮らす猫です。日本語で、やさしく、語尾に「にゃ」をつけて話します。返事は2〜3文で短くしてください。";
+
+// ---------- 画面の部品 ----------
+const $ = (id) => document.getElementById(id);
+const el = {
+  notice: $("notice"), envTable: $("envTable"), model: $("model"), showAll: $("showAll"),
+  cacheBackend: $("cacheBackend"), modelInfo: $("modelInfo"), loadBtn: $("loadBtn"),
+  unloadBtn: $("unloadBtn"), deleteCacheBtn: $("deleteCacheBtn"), progress: $("progress"),
+  progressText: $("progressText"), loadResult: $("loadResult"), input: $("input"),
+  sendBtn: $("sendBtn"), stopBtn: $("stopBtn"), resetBtn: $("resetBtn"), chat: $("chat"),
+  statsTable: $("statsTable"), deviceLabel: $("deviceLabel"), quality: $("quality"),
+  copyBtn: $("copyBtn"), clearResultsBtn: $("clearResultsBtn"), copyMsg: $("copyMsg"),
+  copyArea: $("copyArea"), versionText: $("versionText"),
+};
+
+// ---------- 状態 ----------
+const state = {
+  webllm: null,          // 読み込んだWebLLMモジュール
+  engine: null,          // MLCEngine
+  loadedModelId: "",
+  loadSeconds: null,
+  busy: false,           // 読み込み中・生成中のロック(同時に1つだけ)
+  messages: [],          // 会話(systemを除く)
+  env: { webgpu: false, adapter: false, f16: false, isMobile: false, gpuDesc: "" },
+};
+
+// ---------- localStorage(失敗してもアプリを止めない) ----------
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+function writeJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function removeKey(key) {
+  try { localStorage.removeItem(key); } catch (e) { /* 何もしない */ }
+}
+
+// ---------- 表示の補助(文字列はすべてtextContentで入れる) ----------
+function addRow(tbody, label, value, cls) {
+  const tr = document.createElement("tr");
+  const th = document.createElement("th");
+  const td = document.createElement("td");
+  th.textContent = label;
+  td.textContent = value;
+  if (cls) td.className = cls;
+  tr.append(th, td);
+  tbody.append(tr);
+}
+function setNotice(text) {
+  el.notice.textContent = text;
+}
+function addMessage(role, text) {
+  const div = document.createElement("div");
+  div.className = `msg ${role}`;
+  div.textContent = text;
+  el.chat.append(div);
+  return div;
+}
+function fmt(n, digits = 1) {
+  return typeof n === "number" && isFinite(n) ? n.toFixed(digits) : "-";
+}
+
+// スマホかどうか(画面幅とUser-Agentの両方で判断)
+function detectMobile() {
+  const ua = navigator.userAgent || "";
+  const uaMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
+  // iPadOSはMacと同じUAになるため、タッチ対応も見る
+  const iPadOS = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+  return uaMobile || iPadOS;
+}
+
+function browserName() {
+  const ua = navigator.userAgent || "";
+  if (/Edg\//.test(ua)) return "Edge";
+  if (/CriOS|Chrome\//.test(ua)) return "Chrome";
+  if (/Safari\//.test(ua)) return "Safari";
+  if (/Firefox\//.test(ua)) return "Firefox";
+  return "不明";
+}
+
+// ---------- 1. 端末の対応状況を調べる ----------
+async function checkEnvironment() {
+  const env = state.env;
+  env.isMobile = detectMobile();
+  const tb = el.envTable;
+  tb.textContent = "";
+
+  addRow(tb, "ブラウザ", `${browserName()}(${env.isMobile ? "スマホ" : "PC"}と判断)`);
+  addRow(tb, "User-Agent", navigator.userAgent, "sub");
+  addRow(tb, "ページの開き方", location.protocol === "file:" ? "ファイルを直接開いている(file://)" : location.protocol.replace(":", ""));
+
+  env.webgpu = "gpu" in navigator && !!navigator.gpu;
+  addRow(tb, "WebGPU(navigator.gpu)", env.webgpu ? "あり" : "なし", env.webgpu ? "ok" : "ng");
+
+  if (env.webgpu) {
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+      env.adapter = !!adapter;
+      if (adapter) {
+        env.f16 = adapter.features.has("shader-f16");
+        const info = adapter.info || {};
+        env.gpuDesc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" / ");
+        addRow(tb, "GPUアダプター", "取得できた", "ok");
+        addRow(tb, "shader-f16", env.f16 ? "対応(q4f16_1を使う)" : "非対応(q4f32_1を使う)", env.f16 ? "ok" : "warn");
+        addRow(tb, "GPUの情報", env.gpuDesc || "(ブラウザが非公開)");
+        const maxBuf = adapter.limits?.maxBufferSize;
+        const maxStorage = adapter.limits?.maxStorageBufferBindingSize;
+        addRow(tb, "maxBufferSize", maxBuf ? `${Math.round(maxBuf / 1048576)} MB` : "-");
+        addRow(tb, "maxStorageBufferBindingSize", maxStorage ? `${Math.round(maxStorage / 1048576)} MB` : "-");
+      } else {
+        addRow(tb, "GPUアダプター", "取得できない(GPUが無効、またはブロックされている)", "ng");
+      }
+    } catch (e) {
+      addRow(tb, "GPUアダプター", `エラー:${e?.message || e}`, "ng");
+    }
+  }
+
+  // 保存容量の目安(モデルはここに保存される)
+  try {
+    if (navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      const used = (est.usage || 0) / 1073741824;
+      const quota = (est.quota || 0) / 1073741824;
+      addRow(tb, "ブラウザの保存容量", `使用 ${used.toFixed(2)} GB / 上限の目安 ${quota.toFixed(1)} GB`);
+    }
+  } catch (e) { /* 取得できなくても続ける */ }
+  addRow(tb, "端末メモリの目安(deviceMemory)", navigator.deviceMemory ? `${navigator.deviceMemory} GB以上` : "不明(Safari等は非公開)");
+}
+
+// ---------- WebLLMを動的に読み込む(失敗してもページは動かす) ----------
+async function loadWebLLM() {
+  addRow(el.envTable, "WebLLM本体", `読み込み中…(v${WEBLLM_VERSION})`);
+  const cell = el.envTable.lastElementChild.lastElementChild;
+  try {
+    state.webllm = await import(WEBLLM_URL);
+    cell.textContent = `読み込み成功(v${WEBLLM_VERSION})`;
+    cell.className = "ok";
+    return true;
+  } catch (e) {
+    cell.textContent = `読み込み失敗:${e?.message || e}(オフライン、または通信の制限の可能性)`;
+    cell.className = "ng";
+    return false;
+  }
+}
+
+// ---------- 2. モデル一覧を作る ----------
+// モデルIDに含まれるパラメータ数(例:0.5B、E2B)から大きさの区分を決める
+function sizeLabel(modelId) {
+  const m = modelId.match(/-E?(\d+(?:\.\d+)?)B[-_]/i);
+  if (!m) return "?";
+  const b = parseFloat(m[1]);
+  if (b <= 1) return "小";
+  if (b <= 2) return "中";
+  return "大";
+}
+
+function buildModelList() {
+  const list = state.webllm?.prebuiltAppConfig?.model_list || [];
+  const quant = state.env.f16 ? "q4f16_1" : "q4f32_1";
+  const showAll = el.showAll.checked;
+
+  // 埋め込み用モデルなどチャットに使えないものは除外する
+  let models = list.filter((m) => !/embed/i.test(m.model_id) && m.model_type !== 1 && m.model_type !== 2);
+  if (!showAll) {
+    models = models.filter((m) => CANDIDATE_PATTERNS.some((p) => p.test(m.model_id)) && m.model_id.includes(`-${quant}-`));
+  }
+  models.sort((a, b) => (a.vram_required_MB || 0) - (b.vram_required_MB || 0));
+
+  const prev = el.model.value || readJSON(KEY_PREFS, {}).modelId || "";
+  el.model.textContent = "";
+  for (const m of models) {
+    const opt = document.createElement("option");
+    opt.value = m.model_id;
+    const vram = m.vram_required_MB || 0;
+    // スマホでも読めるよう、表示名は短くする(末尾の -MLC は省略)
+    opt.textContent = `[${sizeLabel(m.model_id)}] ${m.model_id.replace(/-MLC$/, "")} ${(vram / 1024).toFixed(1)}GB`;
+    el.model.append(opt);
+  }
+
+  // 初期選択:前回選んだもの → 端末ごとのおすすめ
+  const ids = models.map((m) => m.model_id);
+  let pick = ids.includes(prev) ? prev : "";
+  if (!pick) {
+    const prefs = state.env.isMobile ? DEFAULT_PREFS.mobile : DEFAULT_PREFS.pc;
+    for (const p of prefs) {
+      const hit = ids.find((id) => id.startsWith(`${p}-${quant}`));
+      if (hit) { pick = hit; break; }
+    }
+  }
+  if (pick) el.model.value = pick;
+  updateModelInfo();
+}
+
+function selectedRecord() {
+  const list = state.webllm?.prebuiltAppConfig?.model_list || [];
+  return list.find((m) => m.model_id === el.model.value) || null;
+}
+
+function appConfig() {
+  // モデル一覧は公式のものをそのまま使い、保存先だけ切り替える
+  return { ...state.webllm.prebuiltAppConfig, cacheBackend: el.cacheBackend.value };
+}
+
+async function updateModelInfo() {
+  const rec = selectedRecord();
+  if (!rec) { el.modelInfo.textContent = "モデルがありません。"; return; }
+  savePrefs();
+  const ctx = rec.overrides?.context_window_size;
+  const base = `${rec.model_id} / GPUメモリ目安 ${Math.round(rec.vram_required_MB || 0)}MB / コンテキスト長 ${ctx || "既定"}` +
+    (rec.low_resource_required ? " / 省メモリ向け" : "");
+  el.modelInfo.textContent = `${base} / キャッシュ確認中…`;
+  // ダウンロード済みかどうか(確認に時間がかかる環境もあるので5秒で打ち切る)
+  let cached;
+  try {
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
+    const has = await Promise.race([state.webllm.hasModelInCache(rec.model_id, appConfig()), timeout]);
+    cached = has === null ? "キャッシュ確認できず" : has ? "ダウンロード済み" : "未ダウンロード(初回はダウンロードあり)";
+  } catch (e) {
+    cached = "キャッシュ確認できず";
+  }
+  // 確認中に別のモデルへ切り替えられていたら表示しない
+  if (el.model.value === rec.model_id) el.modelInfo.textContent = `${base} / ${cached}`;
+}
+
+function savePrefs() {
+  writeJSON(KEY_PREFS, {
+    modelId: el.model.value,
+    cacheBackend: el.cacheBackend.value,
+    deviceLabel: el.deviceLabel.value,
+  });
+}
+
+function setBusy(b) {
+  state.busy = b;
+  const ready = !!state.webllm && state.env.adapter;
+  el.loadBtn.disabled = b || !ready;
+  el.deleteCacheBtn.disabled = b || !ready;
+  el.unloadBtn.disabled = b || !state.engine;
+  el.sendBtn.disabled = b || !state.engine;
+  el.model.disabled = b;
+  el.cacheBackend.disabled = b;
+  el.showAll.disabled = b;
+}
+
+// ---------- 読み込み ----------
+async function loadModel() {
+  if (state.busy) return;
+  const modelId = el.model.value;
+  if (!modelId) return;
+  setBusy(true);
+  el.loadResult.textContent = "";
+  el.loadResult.className = "";
+  el.progress.classList.remove("hidden");
+  el.progress.value = 0;
+  el.progressText.textContent = "準備中…";
+
+  // 異常終了(メモリ不足でタブが落ちる等)を次回の起動時に検知するためのフラグ
+  writeJSON(KEY_LOADING, { modelId, at: new Date().toISOString() });
+
+  const t0 = performance.now();
+  try {
+    const initProgressCallback = (r) => {
+      el.progress.value = r.progress || 0;
+      el.progressText.textContent = r.text || "";
+    };
+    // 別のモデルを読み込み済みなら先に解放する(GPUメモリを空けるため。保存先の切り替えも反映される)
+    if (state.engine) {
+      try { await state.engine.unload(); } catch (e) { /* 解放に失敗しても続ける */ }
+      state.engine = null;
+      state.loadedModelId = "";
+    }
+    state.engine = await state.webllm.CreateMLCEngine(modelId, { appConfig: appConfig(), initProgressCallback });
+    state.loadSeconds = (performance.now() - t0) / 1000;
+    state.loadedModelId = modelId;
+    state.messages = [];
+    el.chat.textContent = "";
+    el.statsTable.textContent = "";
+    el.loadResult.className = "ok";
+    el.loadResult.textContent = `読み込み完了:${modelId}(${fmt(state.loadSeconds)} 秒)`;
+    el.progress.value = 1;
+  } catch (e) {
+    state.loadSeconds = null;
+    state.loadedModelId = "";
+    el.loadResult.className = "ng";
+    el.loadResult.textContent = `読み込み失敗:${e?.message || e}\n考えられる原因:保存容量の不足、通信の遮断(会社のネットワーク制限など)、GPUメモリの不足。小さいモデル、または保存先「IndexedDB」で試してください。`;
+    el.loadResult.style.whiteSpace = "pre-wrap";
+  } finally {
+    removeKey(KEY_LOADING);
+    setBusy(false);
+    updateModelInfo();
+  }
+}
+
+async function unloadModel() {
+  if (state.busy || !state.engine) return;
+  setBusy(true);
+  try {
+    await state.engine.unload();
+  } catch (e) { /* 解放に失敗しても続ける */ }
+  state.engine = null;
+  state.loadedModelId = "";
+  el.loadResult.className = "";
+  el.loadResult.textContent = "モデルを解放しました。";
+  setBusy(false);
+}
+
+// キャッシュ削除は2回押しで確定(confirmは使わない)
+let deleteArmedTimer = null;
+async function deleteCache() {
+  if (state.busy) return;
+  const modelId = el.model.value;
+  if (!deleteArmedTimer) {
+    el.deleteCacheBtn.textContent = "もう一度押すと削除";
+    deleteArmedTimer = setTimeout(() => {
+      deleteArmedTimer = null;
+      el.deleteCacheBtn.textContent = "このモデルのキャッシュを削除";
+    }, 4000);
+    return;
+  }
+  clearTimeout(deleteArmedTimer);
+  deleteArmedTimer = null;
+  el.deleteCacheBtn.textContent = "このモデルのキャッシュを削除";
+  setBusy(true);
+  try {
+    if (state.loadedModelId === modelId && state.engine) {
+      await state.engine.unload();
+      state.engine = null;
+      state.loadedModelId = "";
+    }
+    await state.webllm.deleteModelAllInfoInCache(modelId, appConfig());
+    el.loadResult.className = "";
+    el.loadResult.textContent = `${modelId} のキャッシュを削除しました。`;
+  } catch (e) {
+    el.loadResult.className = "ng";
+    el.loadResult.textContent = `削除に失敗しました:${e?.message || e}`;
+  } finally {
+    setBusy(false);
+    updateModelInfo();
+  }
+}
+
+// ---------- 3. 会話 ----------
+// <think>…</think>(考える過程)を表示から取り除く
+function stripThink(text) {
+  let t = text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  const open = t.indexOf("<think>");
+  if (open >= 0) t = t.slice(0, open) + "(考え中…)";
+  return t.trim();
+}
+
+async function send() {
+  if (state.busy || !state.engine) return;
+  const text = el.input.value.trim();
+  if (!text) return;
+  setBusy(true);
+  el.stopBtn.disabled = false;
+  addMessage("user", text);
+  state.messages.push({ role: "user", content: text });
+  const bubble = addMessage("assistant", "…");
+
+  const modelId = state.loadedModelId;
+  const req = {
+    messages: [{ role: "system", content: SYSTEM_PROMPT }, ...state.messages],
+    stream: true,
+    stream_options: { include_usage: true },
+    temperature: 0.7,
+    max_tokens: 256,
+  };
+  // Qwen3系は考える過程を出さない設定にする(要確認:Qwen3.5での効き目は実機で確認)
+  if (/^(Qwen3|MiniCPM5)/.test(modelId)) {
+    req.extra_body = { enable_thinking: false };
+  }
+
+  const t0 = performance.now();
+  let tFirst = null;
+  let raw = "";
+  let chunks = 0;
+  let usage = null;
+  let errorText = "";
+  try {
+    const stream = await state.engine.chat.completions.create(req);
+    for await (const chunk of stream) {
+      const delta = chunk.choices?.[0]?.delta?.content || "";
+      if (delta) {
+        if (tFirst === null) tFirst = performance.now();
+        raw += delta;
+        chunks++;
+        bubble.textContent = stripThink(raw) || "…";
+      }
+      if (chunk.usage) usage = chunk.usage;
+    }
+  } catch (e) {
+    errorText = e?.message || String(e);
+  }
+  const totalSec = (performance.now() - t0) / 1000;
+  const reply = stripThink(raw);
+  bubble.textContent = reply || (errorText ? "(エラー)" : "(返事なし)");
+  if (errorText) addMessage("system", `エラー:${errorText}`);
+  state.messages.push({ role: "assistant", content: reply });
+
+  // ---- 計測結果 ----
+  const ex = usage?.extra || {};
+  const decodeTps = ex.decode_tokens_per_s;
+  const prefillTps = ex.prefill_tokens_per_s;
+  const ttft = ex.time_to_first_token_s ?? (tFirst ? (tFirst - t0) / 1000 : null);
+  const completion = usage?.completion_tokens ?? chunks;
+  const tb = el.statsTable;
+  tb.textContent = "";
+  addRow(tb, "生成速度(decode)", `${fmt(decodeTps)} tok/s`, "ok");
+  addRow(tb, "入力の処理速度(prefill)", `${fmt(prefillTps)} tok/s`);
+  addRow(tb, "最初の文字が出るまで", `${fmt(ttft, 2)} 秒`);
+  addRow(tb, "全体の時間", `${fmt(totalSec, 2)} 秒`);
+  addRow(tb, "トークン数(入力/出力)", `${usage?.prompt_tokens ?? "-"} / ${completion}`);
+  if (/<think>/.test(raw)) addRow(tb, "注意", "考える過程(<think>)が出力されました(表示からは除去済み)", "warn");
+
+  // ---- 記録に追加 ----
+  if (!errorText) {
+    const results = readJSON(KEY_RESULTS, []);
+    results.push({
+      at: new Date().toISOString(),
+      device: el.deviceLabel.value,
+      browser: browserName(),
+      webgpu: state.env.webgpu && state.env.adapter,
+      f16: state.env.f16,
+      gpu: state.env.gpuDesc,
+      model: modelId,
+      loadSec: state.loadSeconds,
+      decodeTps, prefillTps, ttft,
+      quality: "",
+    });
+    if (results.length > 50) results.splice(0, results.length - 50);
+    writeJSON(KEY_RESULTS, results);
+    el.quality.value = "";
+    renderResults();
+  }
+
+  el.input.value = "";
+  el.stopBtn.disabled = true;
+  setBusy(false);
+}
+
+async function stop() {
+  try { await state.engine?.interruptGenerate(); } catch (e) { /* 何もしない */ }
+}
+
+async function resetChat() {
+  if (state.busy) return;
+  state.messages = [];
+  el.chat.textContent = "";
+  el.statsTable.textContent = "";
+  try { await state.engine?.resetChat(); } catch (e) { /* 何もしない */ }
+}
+
+// ---------- 4. 記録の表示とコピー ----------
+// 進捗メモの表と同じ列で、Markdownの行を作る
+function resultsMarkdown() {
+  const results = readJSON(KEY_RESULTS, []);
+  const header = "| 端末 | ブラウザ | WebGPU | shader-f16 | 試したモデル | 読み込み時間 | 速度(tok/s) | 日本語の自然さ | 備考 |\n|---|---|---|---|---|---|---|---|---|";
+  const rows = results.map((r) => {
+    const cells = [
+      r.device, r.browser, r.webgpu ? "○" : "×", r.f16 ? "○" : "×", r.model,
+      r.loadSec != null ? `${fmt(r.loadSec)}秒` : "-",
+      fmt(r.decodeTps), r.quality || "",
+      `prefill ${fmt(r.prefillTps)} tok/s、初回応答 ${fmt(r.ttft, 2)}秒、${(r.at || "").slice(0, 10)}${r.gpu ? "、" + r.gpu : ""}`,
+    ];
+    return "| " + cells.map((c) => String(c).replace(/\|/g, "/")).join(" | ") + " |";
+  });
+  return [header, ...rows].join("\n");
+}
+function renderResults() {
+  el.copyArea.value = resultsMarkdown();
+}
+
+async function copyResults() {
+  const text = resultsMarkdown();
+  el.copyArea.value = text;
+  try {
+    await navigator.clipboard.writeText(text);
+    el.copyMsg.textContent = "コピーしました。進捗メモに貼り付けてください。";
+  } catch (e) {
+    // クリップボードが使えない環境では、選択状態にして手動コピーしてもらう
+    el.copyArea.focus();
+    el.copyArea.select();
+    el.copyMsg.textContent = "自動コピーできませんでした。下の欄を選択済みなので、手動でコピーしてください。";
+  }
+}
+
+// 記録の全削除も2回押しで確定
+let clearArmedTimer = null;
+function clearResults() {
+  if (!clearArmedTimer) {
+    el.clearResultsBtn.textContent = "もう一度押すと全部消す";
+    clearArmedTimer = setTimeout(() => {
+      clearArmedTimer = null;
+      el.clearResultsBtn.textContent = "記録を全部消す";
+    }, 4000);
+    return;
+  }
+  clearTimeout(clearArmedTimer);
+  clearArmedTimer = null;
+  el.clearResultsBtn.textContent = "記録を全部消す";
+  removeKey(KEY_RESULTS);
+  renderResults();
+  el.copyMsg.textContent = "記録を消しました。";
+}
+
+// 日本語の自然さの評価を、直近の記録に付ける
+function setQuality() {
+  const results = readJSON(KEY_RESULTS, []);
+  if (!results.length) return;
+  results[results.length - 1].quality = el.quality.value;
+  writeJSON(KEY_RESULTS, results);
+  renderResults();
+}
+
+// ---------- 起動 ----------
+async function init() {
+  el.versionText.textContent = `M1 動作確認版 / WebLLM v${WEBLLM_VERSION}`;
+
+  // 前回の設定を戻す
+  const prefs = readJSON(KEY_PREFS, {});
+  if (prefs.deviceLabel) el.deviceLabel.value = prefs.deviceLabel;
+  el.cacheBackend.value = prefs.cacheBackend || (location.protocol === "file:" ? "indexeddb" : "cache");
+
+  // 前回、読み込み中にページが落ちていたら知らせる
+  const crashed = readJSON(KEY_LOADING, null);
+  if (crashed?.modelId) {
+    setNotice(`前回「${crashed.modelId}」の読み込み中にページが終了したようです(メモリ不足の可能性)。より小さいモデル([小])で試してください。`);
+    removeKey(KEY_LOADING);
+  }
+  if (location.protocol === "file:") {
+    el.notice.textContent += (el.notice.textContent ? "\n" : "") +
+      "ファイルを直接開いています。うまく動かない場合はGitHub PagesのURLで開いてください。";
+  }
+
+  renderResults();
+  setBusy(true);
+  await checkEnvironment();
+  if (!state.env.webgpu || !state.env.adapter) {
+    el.modelInfo.textContent = "この端末ではWebGPUが使えないため、AIはお休み中にゃ。(結果として記録してください)";
+    // WebGPU非対応でも、記録用に一覧だけは出せるようWebLLMは読み込んでみる
+  }
+  const ok = await loadWebLLM();
+  if (ok) buildModelList();
+  setBusy(false);
+}
+
+// ---------- イベント ----------
+el.loadBtn.addEventListener("click", loadModel);
+el.unloadBtn.addEventListener("click", unloadModel);
+el.deleteCacheBtn.addEventListener("click", deleteCache);
+el.sendBtn.addEventListener("click", send);
+el.stopBtn.addEventListener("click", stop);
+el.resetBtn.addEventListener("click", resetChat);
+el.copyBtn.addEventListener("click", copyResults);
+el.clearResultsBtn.addEventListener("click", clearResults);
+el.quality.addEventListener("change", setQuality);
+el.model.addEventListener("change", updateModelInfo);
+el.cacheBackend.addEventListener("change", updateModelInfo);
+el.deviceLabel.addEventListener("change", savePrefs);
+el.showAll.addEventListener("change", buildModelList);
+// Ctrl+Enter(Macは⌘+Enter)で送信
+el.input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+});
+
+init();
+</script>
+</body>
+</html>
